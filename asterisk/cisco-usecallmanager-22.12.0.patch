@@ -20121,7 +20121,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +#endif
 diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.0.orig/channels/sip/include/sdp.h asterisk-22.12.0/channels/sip/include/sdp.h
 --- asterisk-22.12.0.orig/channels/sip/include/sdp.h	1970-01-01 12:00:00.000000000 +1200
-+++ asterisk-22.12.0/channels/sip/include/sdp.h	2026-12-15 22:05:16.172854675 +1300
++++ asterisk-22.12.0/channels/sip/include/sdp.h	2026-12-18 23:43:20.890342845 +1300
 @@ -0,0 +1,51 @@
 +/*
 + * Asterisk -- An open source telephony toolkit.
@@ -20167,7 +20167,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +struct sip_message;
 +
 +int sip_sdp_find(struct sip_message *message);
-+int sip_sdp_parse(struct sip_dialog *dialog, struct sip_message *message, int add_image, int offered);
++int sip_sdp_parse(struct sip_dialog *dialog, struct sip_message *message, int add_image, int outgoing);
 +int sip_sdp_build(struct sip_dialog *dialog, struct sip_message *message, int old_sdp_version, int add_media,
 +	int add_image);
 +
@@ -33211,7 +33211,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +}
 diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.0.orig/channels/sip/sdp.c asterisk-22.12.0/channels/sip/sdp.c
 --- asterisk-22.12.0.orig/channels/sip/sdp.c	1970-01-01 12:00:00.000000000 +1200
-+++ asterisk-22.12.0/channels/sip/sdp.c	2026-12-15 22:05:16.184854355 +1300
++++ asterisk-22.12.0/channels/sip/sdp.c	2026-12-19 23:27:20.154826665 +1300
 @@ -0,0 +1,2408 @@
 + /*
 + * Asterisk -- An open source telephony toolkit.
@@ -33322,7 +33322,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +
 +static void sip_sdp_set_rtcp_mux(struct sip_dialog *dialog, struct ast_rtp_instance *rtp, int which, int rtcp_mux);
 +static void sip_sdp_change_ice_rtcp_mux(struct sip_dialog *dialog, struct ast_rtp_instance *rtp, int rtcp_mux);
-+static void sip_sdp_start_ice(struct ast_rtp_instance *rtp, int offered);
++static void sip_sdp_start_ice(struct ast_rtp_instance *rtp, int outgoing);
 +
 +/* Determine whether a SIP message contains an SDP in its body. Also updates message->sdp_start and message->sdp_end to
 + * indicate where the SDP lives in the message body */
@@ -33519,7 +33519,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +
 +/* Process SIP SDP offer, select formats and activate media channel. If offer is rejected, we will not change any
 + * properties of the call */
-+int sip_sdp_parse(struct sip_dialog *dialog, struct sip_message *message, int add_image, int offered)
++int sip_sdp_parse(struct sip_dialog *dialog, struct sip_message *message, int add_image, int outgoing)
 +{
 +	RAII_VAR(struct ast_format_cap *, audio_format_cap, NULL, ao2_cleanup);
 +	RAII_VAR(struct ast_format_cap *, video_format_cap, NULL, ao2_cleanup);
@@ -33859,7 +33859,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +	sip_sdp_remove_unused_crypto(&dialog->secure_video_rtp);
 +	sip_sdp_remove_unused_crypto(&dialog->secure_text_rtp);
 +
-+	if (offered) {
++	if (outgoing) {
 +		/* Setup rx payload type mapping to prefer the mapping from the peer that the RFC says we SHOULD use */
 +		ast_rtp_codecs_payloads_xover(&audio_codecs, &audio_codecs, NULL);
 +		ast_rtp_codecs_payloads_xover(&video_codecs, &video_codecs, NULL);
@@ -33910,7 +33910,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +		ast_verbose("Non-codec: local %s, remote %s, joint %s\n",
 +			ast_rtp_lookup_mime_multiple2(non_format_names, NULL, dialog->non_format_cap, 0, 0),
 +			ast_rtp_lookup_mime_multiple2(remote_non_format_names, NULL,
-+			audio_non_format_cap | video_non_format_cap | text_non_format_cap, 0, 0),
++				audio_non_format_cap | video_non_format_cap | text_non_format_cap, 0, 0),
 +			ast_rtp_lookup_mime_multiple2(joint_non_format_names, NULL, joint_non_format_cap, 0, 0));
 +	}
 +
@@ -34301,7 +34301,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +	return TRUE;
 +}
 +
-+static int sip_sdp_parse_a_audio(const char *a_line, struct sip_dialog *dialog, struct ast_rtp_codecs *audio_rtp,
++static int sip_sdp_parse_a_audio(const char *a_line, struct sip_dialog *dialog, struct ast_rtp_codecs *audio_codecs,
 +	int *audio_codec, int *codec_count)
 +{
 +	unsigned int codec, rate, ptime;
@@ -34312,21 +34312,26 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +			ast_debug(1, "Setting framing to %u\n", ptime);
 +
 +			ast_format_cap_set_framing(dialog->format_cap, ptime);
-+			ast_rtp_codecs_set_framing(audio_rtp, ptime);
++			ast_rtp_codecs_set_framing(audio_codecs, ptime);
 +		}
 +	} else if (sscanf(a_line, "a=rtpmap:%30u %127[^/]/%30u", &codec, type, &rate) == 3) {
 +		/* We have a rtpmap to handle */
 +		if (*codec_count < SIP_SDP_MAX_CODECS) {
-+			if (!ast_rtp_codecs_payloads_set_rtpmap_type_rate(audio_rtp, NULL, codec, "audio", type, 0, rate)) {
-+				ast_debug(1, "Found audio description format %s for ID %u\n", type, codec);
-+
-+				*audio_codec = codec;
-+				(*codec_count)++;
-+			} else {
-+				ast_rtp_codecs_payloads_unset(audio_rtp, NULL, codec);
++			if (ast_rtp_codecs_payloads_set_rtpmap_type_rate(audio_codecs, NULL, codec, "audio", type, 0, rate)) {
++				ast_rtp_codecs_payloads_unset(audio_codecs, NULL, codec);
 +				ast_debug(1, "Found unknown media description format %s for ID %u\n", type, codec);
 +				return FALSE;
 +			}
++
++			ast_debug(1, "Found audio description format %s for ID %u\n", type, codec);
++
++			/* Needed because the RTP lookup code has a bug that causes it to get the wrong payload type */
++			if (!strcmp(type, "telephone-event")) {
++				ast_rtp_codecs_set_preferred_dtmf_format(audio_codecs, codec, rate);
++			}
++
++			*audio_codec = codec;
++			(*codec_count)++;
 +		} else {
 +			ast_debug(1, "Discarded description format %s for ID %u\n", type, codec);
 +			return FALSE;
@@ -34334,14 +34339,14 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +	} else if (sscanf(a_line, "a=fmtp:%30u %255[^\t\n]", &codec, fmtp) == 2) {
 +		RAII_VAR(struct ast_format *, format, NULL, ao2_cleanup);
 +
-+		if ((format = ast_rtp_codecs_get_payload_format(audio_rtp, codec))) {
++		if ((format = ast_rtp_codecs_get_payload_format(audio_codecs, codec))) {
 +			RAII_VAR(struct ast_format *, new_format, NULL, ao2_cleanup);
 +
 +			if ((new_format = ast_format_parse_sdp_fmtp(format, fmtp))) {
-+				ast_rtp_codecs_payload_replace_format(audio_rtp, codec, new_format);
++				ast_rtp_codecs_payload_replace_format(audio_codecs, codec, new_format);
 +				ao2_replace(format, new_format);
 +			} else {
-+				ast_rtp_codecs_payloads_unset(audio_rtp, NULL, codec);
++				ast_rtp_codecs_payloads_unset(audio_codecs, NULL, codec);
 +				return FALSE;
 +			}
 +
@@ -34351,7 +34356,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +				if (sscanf(fmtp, "bitrate=%30u", &bitrate) == 1 && bitrate != 64000) {
 +					ast_debug(2, "Got G.719 offer at %u bps, but only 64000 bps supported; ignoring\n",
 +						bitrate);
-+					ast_rtp_codecs_payloads_unset(audio_rtp, NULL, codec);
++					ast_rtp_codecs_payloads_unset(audio_codecs, NULL, codec);
 +					return FALSE;
 +				}
 +			}
@@ -34420,19 +34425,17 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +		/* We have a rtpmap to handle */
 +		if (*codec_count < SIP_SDP_MAX_CODECS) {
 +			/* Note: should really look at the '#chans' params too */
-+			if (!strncmp(type, "H26", 3) || !strncmp(type, "MP4", 3) || !strncmp(type, "VP8", 3)) {
-+				if (!ast_rtp_codecs_payloads_set_rtpmap_type_rate(video_codecs, NULL, codec, "video", type, 0, rate)) {
-+					ast_debug(1, "Found video description format %s for ID %u\n", type, codec);
-+
-+					*video_codec = codec;
-+					(*codec_count)++;
-+				} else {
-+					ast_rtp_codecs_payloads_unset(video_codecs, NULL, codec);
-+					ast_debug(1, "Found unknown media description format %s for codec %u\n",
-+						type, codec);
-+					return FALSE;
-+				}
++			if (ast_rtp_codecs_payloads_set_rtpmap_type_rate(video_codecs, NULL, codec, "video", type, 0, rate)) {
++				ast_rtp_codecs_payloads_unset(video_codecs, NULL, codec);
++				ast_debug(1, "Found unknown media description format %s for codec %u\n",
++					type, codec);
++				return FALSE;
 +			}
++
++			ast_debug(1, "Found video description format %s for ID %u\n", type, codec);
++
++			*video_codec = codec;
++			(*codec_count)++;
 +		} else {
 +			ast_debug(1, "Discarded description format %s for codec %u\n", type, codec);
 +			return FALSE;
@@ -34528,19 +34531,16 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +	if (sscanf(a_line, "a=rtpmap:%30u %127[^/]/%30u", &codec, type, &rate) == 3) {
 +		/* We have a rtpmap to handle */
 +		if (*codec_count < SIP_SDP_MAX_CODECS) {
-+			if (!strncmp(type, "T140", 4)) { /* Text */
-+				if (dialog->text_rtp) {
-+					ast_rtp_codecs_payloads_set_rtpmap_type_rate(text_codecs, NULL, codec, "text",
-+						type, 0, rate);
-+				}
-+			} else if (!strncmp(type, "RED", 3)) { /* Text with Redudancy */
-+				if (dialog->text_rtp) {
-+					ast_rtp_codecs_payloads_set_rtpmap_type_rate(text_codecs, NULL, codec, "text",
-+						type, 0, rate);
-+					snprintf(red_fmtp, 16, "a=fmtp:%u ", codec);
++			if (ast_rtp_codecs_payloads_set_rtpmap_type_rate(text_codecs, NULL, codec, "text", type, 0, rate)) {
++				ast_rtp_codecs_payloads_unset(text_codecs, NULL, codec);
++				ast_debug(1, "Found unknown media description format %s for codec %u\n",
++					type, codec);
++				return FALSE;
++			}
 +
-+					ast_debug(1, "RED submimetype has payload type: %u\n", codec);
-+				}
++			if (!strncmp(type, "RED", 3)) {
++				snprintf(red_fmtp, 16, "a=fmtp:%u ", codec);
++				ast_debug(1, "RED submimetype has payload type: %u\n", codec);
 +			}
 +
 +			(*codec_count)++;
@@ -34548,7 +34548,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +			ast_debug(1, "Discarded description format %s for ID %u\n", type, codec);
 +			return FALSE;
 +		}
-+	} else if (!strncmp(a_line + 7, red_fmtp, strlen(red_fmtp))) {
++	} else if (!strncmp(a_line, red_fmtp, strlen(red_fmtp))) {
 +		char *red_pt, *red_pts;
 +
 +		/* Count numbers of generations in fmtp */
@@ -35575,7 +35575,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +}
 +
 +/* Start ICE negotiation on an RTP instance */
-+static void sip_sdp_start_ice(struct ast_rtp_instance *rtp, int offered)
++static void sip_sdp_start_ice(struct ast_rtp_instance *rtp, int outgoing)
 +{
 +	struct ast_rtp_engine_ice *ice;
 +
@@ -35584,7 +35584,7 @@ diff --unified --minimal --recursive --new-file --no-dereference asterisk-22.12.
 +	}
 +
 +	/* If we are the offerer then we are the controlling agent, otherwise they are */
-+	ice->set_role(rtp, offered ? AST_RTP_ICE_ROLE_CONTROLLING : AST_RTP_ICE_ROLE_CONTROLLED);
++	ice->set_role(rtp, outgoing ? AST_RTP_ICE_ROLE_CONTROLLING : AST_RTP_ICE_ROLE_CONTROLLED);
 +	ice->start(rtp);
 +}
 +

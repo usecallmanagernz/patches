@@ -11,7 +11,7 @@ Patches are only created for LTS versions of Asterisk.
 See [Patching Asterisk](https://usecallmanager.nz/patching-asterisk.html)
 for more information.
 
-**Note:** `chan_sip` was removed from the official Asterisk source in version 22
+**Note**: `chan_sip` was removed from the official Asterisk source in version 22
 so that version of the patch also contains a modernised version of the channel
 driver. Obsolete features have been removed and many configuration options have
 been renamed, see the
